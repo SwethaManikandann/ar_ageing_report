@@ -1,0 +1,11 @@
+{
+  "input_file": "data/ar_dummy_invoices_raw_1212.csv",
+  "output_dir": "output",
+  "as_of_date": null,
+  "base_currency": "INR",
+  "assumed_currency_if_blank": "INR",
+  "fx_rates_to_base": { "INR": 1, "USD": 90, "GBP": 120, "AED": 24.5, "SGD": 70 },
+  "due_soon_days": 7,
+  "ageing_bucket_limits": [30, 60, 90, 180, 365],
+  "open_dashboard_after_run": true
+}

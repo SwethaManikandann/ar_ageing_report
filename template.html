@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AR Ageing Dashboard</title>
+<style>
+:root{--page:#f9f9f7;--card:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#898781;--grid:#e1e0d9;--line:rgba(11,11,11,.1);--s1:#2a78d6;--good:#0ca30c;--warn:#fab219;--crit:#d03b3b}
+@media (prefers-color-scheme:dark){:root{--page:#0d0d0d;--card:#1a1a19;--ink:#fff;--ink2:#c3c2b7;--muted:#898781;--grid:#2c2c2a;--line:rgba(255,255,255,.1);--s1:#3987e5}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1280px;margin:auto;padding:24px 16px 48px}
+h1{margin:0;font-size:22px}h2{margin:0 0 12px;font-size:15px}
+.sub{color:var(--ink2);margin:4px 0 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;min-width:0}
+.filters{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:16px}
+select,input,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:6px 10px}
+button{cursor:pointer}button[aria-pressed=true]{background:var(--s1);border-color:var(--s1);color:#fff}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:12px}
+.kpi .l{color:var(--ink2)}.kpi .v{font-size:26px;font-weight:600;margin:4px 0}.kpi .s{color:var(--muted);font-size:12px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:12px;margin-bottom:12px}
+.row{display:grid;grid-template-columns:minmax(80px,150px) 1fr 105px;gap:10px;align-items:center;padding:4px 0;border-radius:4px}
+.row:hover,tbody tr.click:hover{background:var(--grid)}
+.row .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink2)}
+.bar{height:14px;background:var(--s1);border-radius:0 4px 4px 0}
+.row .v{text-align:right;font-variant-numeric:tabular-nums}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+ul{margin:0;padding-left:18px}li{margin-bottom:6px}
+.scroll{overflow:auto;max-height:520px}
+table{width:100%;border-collapse:collapse;white-space:nowrap}
+th,td{padding:7px 10px;border-bottom:1px solid var(--grid);text-align:left}
+th{position:sticky;top:0;background:var(--card);color:var(--ink2);cursor:pointer;font-weight:600}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+tr.click{cursor:pointer}
+.bartools{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;align-items:center}
+section.card{margin-bottom:12px}
+a{color:var(--s1)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Accounts Receivable Ageing Dashboard</h1>
+  <div class="sub" id="sub"></div>
+  <div class="filters">
+    <select id="country" aria-label="Country"></select>
+    <select id="currency" aria-label="Currency"></select>
+    <input id="search" type="search" placeholder="Search customer name or ID">
+    <button id="reset">Reset</button>
+  </div>
+  <div class="kpis" id="kpis"></div>
+  <div class="two">
+    <div class="card"><h2>Outstanding by age</h2><div id="ageing"></div></div>
+    <div class="card"><h2>Payment status (outstanding)</h2><div id="status"></div>
+      <h2 style="margin-top:20px">Key observations (all invoices)</h2><ul id="notes"></ul></div>
+  </div>
+  <div class="two">
+    <div class="card"><h2>Top 10 customers by overdue amount</h2><div id="top"></div></div>
+    <div class="card"><h2>Overdue by country</h2><div id="countries"></div>
+      <h2 style="margin-top:20px">Overdue by invoice currency (converted)</h2><div id="currencies"></div></div>
+  </div>
+  <section class="card">
+    <h2>Customers <span class="sub">- click a row to see that customer's invoices</span></h2>
+    <div class="bartools"><button id="csvC">Download CSV</button></div>
+    <div class="scroll"><table id="customers"></table></div>
+  </section>
+  <section class="card" id="invSection">
+    <h2 id="invTitle">Invoices</h2>
+    <div class="bartools" id="tabs"></div>
+    <div class="scroll"><table id="invoices"></table></div>
+  </section>
+</main>
+<script>
+const D = __DATA__;
+const $ = id => document.getElementById(id);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money = v => Math.round(v).toLocaleString("en-IN");
+const short = v => v >= 1e7 ? (v/1e7).toFixed(2)+" Cr" : v >= 1e5 ? (v/1e5).toFixed(2)+" L" : money(v);
+const sum = (a, k) => a.reduce((t, r) => t + r[k], 0);
+const state = {customer: null, tab: "Overdue", sort: {customers: ["overdue", -1], invoices: ["days_overdue", -1]}};
+const color = {Overdue: "var(--crit)", "Due Soon": "var(--warn)", "Not Yet Due": "var(--s1)", Paid: "var(--good)"};
+const icon = {Overdue: "▲", "Due Soon": "◆", "Not Yet Due": "●", Paid: "✓"};
+
+function fill(id, label, key) {
+  const values = [...new Set(D.invoices.map(r => r[key]))].sort();
+  $(id).innerHTML = `<option value="">${label}</option>` + values.map(v => `<option>${esc(v)}</option>`).join("");
+}
+
+function filtered() {
+  const c = $("country").value, u = $("currency").value, q = $("search").value.trim().toLowerCase();
+  return D.invoices.filter(r => (!c || r.country === c) && (!u || r.currency === u) &&
+    (!q || (r.customer_name + " " + r.customer_id).toLowerCase().includes(q)));
+}
+
+function bars(id, items) {
+  const max = Math.max(1, ...items.map(i => i[1]));
+  $(id).innerHTML = items.map(([name, value, tip, c]) =>
+    `<div class="row" title="${esc(name)}: ${D.base} ${money(value)}${tip ? " | " + esc(tip) : ""}">
+       <span class="n">${c ? `<span class="dot" style="background:${c}"></span>` : ""}${esc(name)}</span>
+       <span><div class="bar" style="width:${100 * value / max}%;${c ? "background:" + c : ""}"></div></span>
+       <span class="v">${short(value)}</span></div>`).join("") || "<div class='sub'>No data</div>";
+}
+
+const groupSum = (rows, key) => {
+  const m = new Map();
+  rows.forEach(r => m.set(r[key], (m.get(r[key]) || 0) + r.outstanding_base));
+  return [...m].sort((a, b) => b[1] - a[1]);
+};
+
+function customersOf(rows) {
+  const m = new Map();
+  rows.forEach(r => {
+    let c = m.get(r.customer_id);
+    if (!c) m.set(r.customer_id, c = {customer_id: r.customer_id, customer_name: r.customer_name, customer_email: r.customer_email,
+      invoices: 0, billed: 0, collected: 0, outstanding: 0, overdue: 0, due_soon: 0, not_yet_due: 0, oldest: 0});
+    c.invoices++; c.billed += r.total_base; c.collected += r.collected_base; c.outstanding += r.outstanding_base;
+    if (r.status === "Overdue") c.overdue += r.outstanding_base;
+    if (r.status === "Due Soon") c.due_soon += r.outstanding_base;
+    if (r.status === "Not Yet Due") c.not_yet_due += r.outstanding_base;
+    c.oldest = Math.max(c.oldest, r.days_overdue);
+  });
+  const list = [...m.values()];
+  list.forEach(c => c.risk = c.overdue <= 0 ? (c.outstanding <= 0 ? "Clear" : "Low") :
+    c.oldest > 180 ? "Critical" : c.oldest > 90 ? "High" : c.oldest > 30 ? "Medium" : "Low");
+  return list;
+}
+
+function table(name, columns, rows, onClick) {
+  const [key, dir] = state.sort[name];
+  rows = [...rows].sort((a, b) => (typeof a[key] === "number" ? a[key] - b[key] : String(a[key]).localeCompare(String(b[key]))) * dir);
+  const el = $(name);
+  el.innerHTML = "<thead><tr>" + columns.map(c => `<th class="${c[2] ? "num" : ""}" data-k="${c[0]}">${c[1]}${c[0] === key ? (dir > 0 ? " ↑" : " ↓") : ""}</th>`).join("") +
+    "</tr></thead><tbody>" + rows.map((r, i) => `<tr data-i="${i}" class="${onClick ? "click" : ""}">` +
+    columns.map(c => `<td class="${c[2] ? "num" : ""}">${c[3] ? c[3](r) : c[2] ? money(r[c[0]]) : esc(r[c[0]])}</td>`).join("") + "</tr>").join("") + "</tbody>";
+  el.querySelectorAll("th").forEach(th => th.onclick = () => {
+    state.sort[name] = [th.dataset.k, th.dataset.k === key ? -dir : -1]; render();
+  });
+  if (onClick) el.querySelectorAll("tbody tr").forEach(tr => tr.onclick = () => onClick(rows[tr.dataset.i]));
+}
+
+function mail(r) {
+  if (!r.customer_email) return "No email";
+  const subject = encodeURIComponent("Payment reminder - overdue invoices");
+  const body = encodeURIComponent(`Dear ${r.customer_name},\n\nOur records show ${D.base} ${money(r.overdue)} overdue on your account as of ${D.asOf}. Please arrange payment or let us know if you have already paid.\n\nThank you.`);
+  return `<a href="mailto:${encodeURIComponent(r.customer_email)}?subject=${subject}&body=${body}" onclick="event.stopPropagation()">Draft reminder</a>`;
+}
+
+function render() {
+  const rows = filtered(), open = rows.filter(r => r.status !== "Paid"), late = rows.filter(r => r.status === "Overdue");
+  const billed = sum(rows, "total_base"), out = sum(rows, "outstanding_base"), od = sum(late, "outstanding_base"), got = sum(rows, "collected_base");
+  const soon = rows.filter(r => r.status === "Due Soon");
+  const pct = (a, b) => b ? (100 * a / b).toFixed(1) + "%" : "0%";
+  $("kpis").innerHTML = [
+    ["Total billed", billed, `${rows.length} invoices`],
+    ["Collected", got, `${pct(got, billed)} of billed`],
+    ["Outstanding", out, `${open.length} open invoices`],
+    ["Overdue", od, `${pct(od, out)} of outstanding, ${late.length} invoices`],
+    [`Due in ${D.dueSoonDays} days`, sum(soon, "outstanding_base"), `${soon.length} invoices`]
+  ].map(([l, v, s]) => `<div class="card kpi" title="${D.base} ${money(v)}"><div class="l">${l}</div><div class="v">${D.base} ${short(v)}</div><div class="s">${s}</div></div>`).join("");
+
+  bars("ageing", D.buckets.map(b => { const p = open.filter(r => r.ageing_bucket === b); return [b, sum(p, "outstanding_base"), p.length + " invoices"]; }));
+  bars("status", ["Overdue", "Due Soon", "Not Yet Due"].map(s => { const p = open.filter(r => r.status === s); return [s, sum(p, "outstanding_base"), p.length + " invoices", color[s]]; }));
+  const cust = customersOf(rows);
+  bars("top", cust.filter(c => c.overdue > 0).sort((a, b) => b.overdue - a.overdue).slice(0, 10).map(c => [c.customer_name, c.overdue, "oldest " + c.oldest + " days"]));
+  bars("countries", groupSum(late, "country"));
+  bars("currencies", groupSum(late, "currency"));
+
+  table("customers", [["customer_id", "ID"], ["customer_name", "Customer"], ["invoices", "Invoices", 1], ["billed", "Billed", 1],
+    ["collected", "Collected", 1], ["outstanding", "Outstanding", 1], ["overdue", "Overdue", 1], ["due_soon", "Due soon", 1],
+    ["not_yet_due", "Not yet due", 1], ["oldest", "Oldest (days)", 1], ["risk", "Risk"],
+    ["customer_email", "Follow up", 0, r => r.overdue > 0 ? mail(r) : ""]], cust,
+    r => { state.customer = r.customer_id; state.tab = "All"; render(); $("invSection").scrollIntoView({behavior: "smooth"}); });
+
+  if (state.customer && !cust.some(c => c.customer_id === state.customer)) state.customer = null;
+  const scope = state.customer ? rows.filter(r => r.customer_id === state.customer) : rows;
+  $("invTitle").textContent = state.customer ? `Invoices - ${scope[0].customer_name} (${state.customer})` : "Invoices - all customers";
+  const tabs = ["Overdue", "Due Soon", "Not Yet Due", "Paid", "All"];
+  $("tabs").innerHTML = tabs.map(t => `<button data-t="${t}" aria-pressed="${t === state.tab}">${t} (${t === "All" ? scope.length : scope.filter(r => r.status === t).length})</button>`).join("") +
+    (state.customer ? `<button data-clear="1">Show all customers</button>` : "") + `<button data-csv="1">Download CSV</button>`;
+  const list = state.tab === "All" ? scope : scope.filter(r => r.status === state.tab);
+  $("tabs").querySelectorAll("button").forEach(b => b.onclick = () => {
+    if (b.dataset.csv) return download("invoices.csv", list);
+    if (b.dataset.clear) state.customer = null; else state.tab = b.dataset.t;
+    render();
+  });
+  table("invoices", [["invoice_id", "Invoice"], ["customer_name", "Customer"], ["invoice_date", "Invoiced"], ["due_date", "Due"],
+    ["days_overdue", "Days overdue", 1], ["status", "Status", 0, r => `<span style="color:${color[r.status]}">${icon[r.status]}</span> ${r.status}${r.partially_paid ? " (part paid)" : ""}`],
+    ["currency", "Cur."], ["outstanding_amount", "Balance (inv. cur.)", 1], ["outstanding_base", `Balance (${D.base})`, 1], ["review_flag", "Check"]], list);
+  $("csvC").onclick = () => download("customers.csv", cust);
+}
+
+function download(name, rows) {
+  if (!rows.length) return;
+  const keys = Object.keys(rows[0]);
+  const cell = v => { let s = typeof v === "number" ? String(Math.round(v * 100) / 100) : String(v ?? ""); if (typeof v !== "number" && /^[=+\-@]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
+  const text = [keys.join(","), ...rows.map(r => keys.map(k => cell(r[k])).join(","))].join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["﻿" + text], {type: "text/csv"}));
+  a.download = name; a.click(); URL.revokeObjectURL(a.href);
+}
+
+fill("country", "All countries", "country");
+fill("currency", "All currencies", "currency");
+$("sub").textContent = `As of ${D.asOf}. All amounts in ${D.base} (L = lakh, Cr = crore). Rates: ` +
+  Object.entries(D.rates).filter(([k]) => k !== D.base).map(([k, v]) => `1 ${k} = ${v}`).join(", ");
+$("notes").innerHTML = D.notes.map(n => `<li>${esc(n)}</li>`).join("");
+["country", "currency"].forEach(id => $(id).onchange = render);
+$("search").oninput = render;
+$("reset").onclick = () => { $("country").value = $("currency").value = $("search").value = ""; state.customer = null; state.tab = "Overdue"; render(); };
+render();
+</script>
+</body>
+</html>
